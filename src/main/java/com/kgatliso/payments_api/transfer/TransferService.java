@@ -28,7 +28,7 @@ public class TransferService {
     }
 
     @Transactional
-    public TransferResult transfer(String idempotencyKey, CreateTransferRequest request) {
+    public TransferResult transfer(UUID callerId, String idempotencyKey, CreateTransferRequest request) {
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 100) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "Invalid idempotency key",
                     "The Idempotency-Key header is required and must be 1 to 100 characters.");
@@ -50,8 +50,13 @@ public class TransferService {
         Account from = first.getId().equals(fromId) ? first : second;
         Account to = (from == first) ? second : first;
 
-        // Idempotency: if this key was already used, return the original result.
-        Optional<Transfer> existing = transfers.findByIdempotencyKey(idempotencyKey);
+        // You can only send money out of your own account. Anything else looks like "not found".
+        if (!from.getOwnerId().equals(callerId)) {
+            throw new AccountNotFoundException(fromId);
+        }
+
+        // Idempotency is scoped per user: the same key from two users is two different requests.
+        Optional<Transfer> existing = transfers.findByInitiatedByAndIdempotencyKey(callerId, idempotencyKey);
         if (existing.isPresent()) {
             Transfer previous = existing.get();
             boolean sameRequest = previous.getFromAccountId().equals(fromId)
@@ -78,7 +83,7 @@ public class TransferService {
         to.credit(amount);
 
         Transfer transfer = transfers.save(
-                new Transfer(idempotencyKey, fromId, toId, amount, request.currency()));
+                new Transfer(callerId, idempotencyKey, fromId, toId, amount, request.currency()));
         ledger.save(new LedgerEntry(transfer.getId(), fromId, EntryDirection.DEBIT, amount));
         ledger.save(new LedgerEntry(transfer.getId(), toId, EntryDirection.CREDIT, amount));
 

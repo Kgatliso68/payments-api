@@ -18,6 +18,9 @@ public class Account {
     @Id
     private UUID id;
 
+    @Column(name = "owner_id", nullable = false, updatable = false)
+    private UUID ownerId;
+
     @Column(name = "owner_name", nullable = false, length = 100)
     private String ownerName;
 
@@ -37,8 +40,9 @@ public class Account {
         // required by JPA
     }
 
-    public Account(String ownerName, String currency, BigDecimal balance) {
+    public Account(UUID ownerId, String ownerName, String currency, BigDecimal balance) {
         this.id = UUID.randomUUID();
+        this.ownerId = ownerId;
         this.ownerName = ownerName;
         this.currency = currency;
         this.balance = balance;
@@ -54,6 +58,7 @@ public class Account {
     }
 
     public UUID getId() { return id; }
+    public UUID getOwnerId() { return ownerId; }
     public String getOwnerName() { return ownerName; }
     public String getCurrency() { return currency; }
     public BigDecimal getBalance() { return balance; }

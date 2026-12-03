@@ -4,6 +4,8 @@ import com.kgatliso.payments_api.TestcontainersConfiguration;
 import com.kgatliso.payments_api.account.Account;
 import com.kgatliso.payments_api.account.AccountService;
 import com.kgatliso.payments_api.account.CreateAccountRequest;
+import com.kgatliso.payments_api.auth.User;
+import com.kgatliso.payments_api.auth.UserRepository;
 import com.kgatliso.payments_api.common.BusinessException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,17 +36,19 @@ class TransferConcurrencyTest {
 
     @Autowired TransferService transferService;
     @Autowired AccountService accountService;
+    @Autowired UserRepository userRepository;
     @Autowired TransferRepository transferRepository;
     @Autowired LedgerEntryRepository ledgerRepository;
 
     @Test
     void manyConcurrentTransfersNeverLoseOrCreateMoney() throws Exception {
-        Account thabo = newAccount("Thabo", "1000.00");
-        Account lerato = newAccount("Lerato", "0.00");
+        User owner = newUser("Thabo");
+        Account thabo = newAccount(owner, "1000.00");
+        Account lerato = newAccount(newUser("Lerato"), "0.00");
 
         List<Callable<TransferResult>> tasks = new ArrayList<>();
         for (int i = 0; i < 100; i++) {
-            tasks.add(() -> send(thabo, lerato, "1.00", newKey()));
+            tasks.add(() -> send(owner, thabo, lerato, "1.00", newKey()));
         }
         List<Outcome> outcomes = runConcurrently(tasks);
 
@@ -56,13 +60,15 @@ class TransferConcurrencyTest {
 
     @Test
     void transfersInOppositeDirectionsDoNotDeadlock() throws Exception {
-        Account a = newAccount("Account A", "1000.00");
-        Account b = newAccount("Account B", "1000.00");
+        User userA = newUser("User A");
+        User userB = newUser("User B");
+        Account a = newAccount(userA, "1000.00");
+        Account b = newAccount(userB, "1000.00");
 
         List<Callable<TransferResult>> tasks = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
-            tasks.add(() -> send(a, b, "10.00", newKey()));
-            tasks.add(() -> send(b, a, "10.00", newKey()));
+            tasks.add(() -> send(userA, a, b, "10.00", newKey()));
+            tasks.add(() -> send(userB, b, a, "10.00", newKey()));
         }
         List<Outcome> outcomes = runConcurrently(tasks);
 
@@ -74,13 +80,14 @@ class TransferConcurrencyTest {
 
     @Test
     void sameIdempotencyKeySentConcurrentlyMovesMoneyOnlyOnce() throws Exception {
-        Account thabo = newAccount("Thabo", "1000.00");
-        Account lerato = newAccount("Lerato", "0.00");
+        User owner = newUser("Thabo");
+        Account thabo = newAccount(owner, "1000.00");
+        Account lerato = newAccount(newUser("Lerato"), "0.00");
         String key = newKey();
 
         List<Callable<TransferResult>> tasks = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
-            tasks.add(() -> send(thabo, lerato, "100.00", key));
+            tasks.add(() -> send(owner, thabo, lerato, "100.00", key));
         }
         List<Outcome> outcomes = runConcurrently(tasks);
 
@@ -88,7 +95,7 @@ class TransferConcurrencyTest {
         long created = outcomes.stream().filter(o -> !o.result().replayed()).count();
         assertThat(created).isEqualTo(1);
 
-        Transfer saved = transferRepository.findByIdempotencyKey(key).orElseThrow();
+        Transfer saved = transferRepository.findByInitiatedByAndIdempotencyKey(owner.getId(), key).orElseThrow();
         assertThat(ledgerRepository.findAll())
                 .filteredOn(e -> e.getTransferId().equals(saved.getId()))
                 .hasSize(2);
@@ -98,12 +105,13 @@ class TransferConcurrencyTest {
 
     @Test
     void concurrentTransfersNeverOverdrawAnAccount() throws Exception {
-        Account thabo = newAccount("Thabo", "50.00");
-        Account lerato = newAccount("Lerato", "0.00");
+        User owner = newUser("Thabo");
+        Account thabo = newAccount(owner, "50.00");
+        Account lerato = newAccount(newUser("Lerato"), "0.00");
 
         List<Callable<TransferResult>> tasks = new ArrayList<>();
         for (int i = 0; i < 100; i++) {
-            tasks.add(() -> send(thabo, lerato, "1.00", newKey()));
+            tasks.add(() -> send(owner, thabo, lerato, "1.00", newKey()));
         }
         List<Outcome> outcomes = runConcurrently(tasks);
 
@@ -149,25 +157,30 @@ class TransferConcurrencyTest {
         return outcomes;
     }
 
-    private Account newAccount(String owner, String balance) {
-        return accountService.create(new CreateAccountRequest(owner, "ZAR", new BigDecimal(balance)));
+    private User newUser(String name) {
+        return userRepository.save(new User(UUID.randomUUID() + "@test.local", name, "{test}"));
     }
 
-    private TransferResult send(Account from, Account to, String amount, String key) {
-        return transferService.transfer(key,
+    private Account newAccount(User owner, String balance) {
+        return accountService.create(owner.getId(), owner.getFullName(),
+                new CreateAccountRequest("ZAR", new BigDecimal(balance)));
+    }
+
+    private TransferResult send(User caller, Account from, Account to, String amount, String key) {
+        return transferService.transfer(caller.getId(), key,
                 new CreateTransferRequest(from.getId(), to.getId(), "ZAR", new BigDecimal(amount)));
     }
 
     private BigDecimal balanceOf(Account account) {
-        return accountService.get(account.getId()).getBalance();
+        return accountService.get(account.getId(), account.getOwnerId()).getBalance();
     }
 
     private String newKey() {
         return UUID.randomUUID().toString();
     }
 
-    private void assertLedgerBalanced(Account... accounts) {
-        Set<UUID> ids = Set.of(accounts[0].getId(), accounts[1].getId());
+    private void assertLedgerBalanced(Account a, Account b) {
+        Set<UUID> ids = Set.of(a.getId(), b.getId());
         BigDecimal net = ledgerRepository.findAll().stream()
                 .filter(e -> ids.contains(e.getAccountId()))
                 .map(e -> e.getDirection() == EntryDirection.CREDIT ? e.getAmount() : e.getAmount().negate())

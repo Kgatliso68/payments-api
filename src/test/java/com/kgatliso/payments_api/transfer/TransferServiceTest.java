@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,8 +33,9 @@ class TransferServiceTest {
     @Mock LedgerEntryRepository ledger;
     @InjectMocks TransferService service;
 
-    private final Account thabo = new Account("Thabo", "ZAR", new BigDecimal("1000.00"));
-    private final Account lerato = new Account("Lerato", "ZAR", new BigDecimal("0.00"));
+    private final UUID userId = UUID.randomUUID();
+    private final Account thabo = new Account(userId, "Thabo", "ZAR", new BigDecimal("1000.00"));
+    private final Account lerato = new Account(UUID.randomUUID(), "Lerato", "ZAR", new BigDecimal("0.00"));
 
     private void givenBothAccountsExist() {
         when(accounts.findByIdForUpdate(thabo.getId())).thenReturn(Optional.of(thabo));
@@ -49,7 +51,7 @@ class TransferServiceTest {
         givenBothAccountsExist();
         when(transfers.save(any(Transfer.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        TransferResult result = service.transfer("key-1", request("100.00", "ZAR"));
+        TransferResult result = service.transfer(userId, "key-1", request("100.00", "ZAR"));
 
         assertThat(result.replayed()).isFalse();
         assertThat(thabo.getBalance()).isEqualByComparingTo("900.00");
@@ -68,7 +70,7 @@ class TransferServiceTest {
     void rejectsTransferWhenFundsAreInsufficient() {
         givenBothAccountsExist();
 
-        assertThatThrownBy(() -> service.transfer("key-2", request("5000.00", "ZAR")))
+        assertThatThrownBy(() -> service.transfer(userId, "key-2", request("5000.00", "ZAR")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT));
 
@@ -82,7 +84,7 @@ class TransferServiceTest {
     void rejectsTransferWhenCurrencyDoesNotMatch() {
         givenBothAccountsExist();
 
-        assertThatThrownBy(() -> service.transfer("key-3", request("10.00", "USD")))
+        assertThatThrownBy(() -> service.transfer(userId, "key-3", request("10.00", "USD")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT));
 
@@ -95,35 +97,35 @@ class TransferServiceTest {
         CreateTransferRequest sameAccount =
                 new CreateTransferRequest(thabo.getId(), thabo.getId(), "ZAR", new BigDecimal("10.00"));
 
-        assertThatThrownBy(() -> service.transfer("key-4", sameAccount))
+        assertThatThrownBy(() -> service.transfer(userId, "key-4", sameAccount))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
 
     @Test
     void rejectsMissingOrBlankIdempotencyKey() {
-        assertThatThrownBy(() -> service.transfer(" ", request("10.00", "ZAR")))
+        assertThatThrownBy(() -> service.transfer(userId, " ", request("10.00", "ZAR")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
-        assertThatThrownBy(() -> service.transfer(null, request("10.00", "ZAR")))
+        assertThatThrownBy(() -> service.transfer(userId, null, request("10.00", "ZAR")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
 
     @Test
     void failsWhenAnAccountDoesNotExist() {
-        assertThatThrownBy(() -> service.transfer("key-6", request("10.00", "ZAR")))
+        assertThatThrownBy(() -> service.transfer(userId, "key-6", request("10.00", "ZAR")))
                 .isInstanceOf(AccountNotFoundException.class);
     }
 
     @Test
     void repeatedIdempotencyKeyReturnsOriginalTransferWithoutMovingMoney() {
         givenBothAccountsExist();
-        Transfer original = new Transfer("key-7", thabo.getId(), lerato.getId(),
+        Transfer original = new Transfer(userId, "key-7", thabo.getId(), lerato.getId(),
                 new BigDecimal("100.00"), "ZAR");
-        when(transfers.findByIdempotencyKey("key-7")).thenReturn(Optional.of(original));
+        when(transfers.findByInitiatedByAndIdempotencyKey(userId, "key-7")).thenReturn(Optional.of(original));
 
-        TransferResult result = service.transfer("key-7", request("100.00", "ZAR"));
+        TransferResult result = service.transfer(userId, "key-7", request("100.00", "ZAR"));
 
         assertThat(result.replayed()).isTrue();
         assertThat(result.transfer()).isSameAs(original);
@@ -136,14 +138,28 @@ class TransferServiceTest {
     @Test
     void reusingAKeyForADifferentRequestIsRejected() {
         givenBothAccountsExist();
-        Transfer original = new Transfer("key-8", thabo.getId(), lerato.getId(),
+        Transfer original = new Transfer(userId, "key-8", thabo.getId(), lerato.getId(),
                 new BigDecimal("100.00"), "ZAR");
-        when(transfers.findByIdempotencyKey("key-8")).thenReturn(Optional.of(original));
+        when(transfers.findByInitiatedByAndIdempotencyKey(userId, "key-8")).thenReturn(Optional.of(original));
 
-        assertThatThrownBy(() -> service.transfer("key-8", request("50.00", "ZAR")))
+        assertThatThrownBy(() -> service.transfer(userId, "key-8", request("50.00", "ZAR")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT));
 
         assertThat(thabo.getBalance()).isEqualByComparingTo("1000.00");
+    }
+
+    @Test
+    void cannotTransferFromAnAccountTheCallerDoesNotOwn() {
+        givenBothAccountsExist();
+        UUID stranger = UUID.randomUUID();
+
+        assertThatThrownBy(() -> service.transfer(stranger, "key-9", request("10.00", "ZAR")))
+                .isInstanceOf(AccountNotFoundException.class);
+
+        assertThat(thabo.getBalance()).isEqualByComparingTo("1000.00");
+        assertThat(lerato.getBalance()).isEqualByComparingTo("0.00");
+        verify(transfers, never()).save(any());
+        verify(ledger, never()).save(any());
     }
 }

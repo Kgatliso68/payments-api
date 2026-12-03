@@ -22,6 +22,9 @@ public class Transfer {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Column(name = "initiated_by", nullable = false, updatable = false)
+    private UUID initiatedBy;
+
     @Column(name = "idempotency_key", nullable = false, updatable = false, length = 100)
     private String idempotencyKey;
 
@@ -48,8 +51,9 @@ public class Transfer {
         // required by JPA
     }
 
-    public Transfer(String idempotencyKey, UUID fromAccountId, UUID toAccountId,
+    public Transfer(UUID initiatedBy, String idempotencyKey, UUID fromAccountId, UUID toAccountId,
                     BigDecimal amount, String currency) {
+        this.initiatedBy = initiatedBy;
         this.idempotencyKey = idempotencyKey;
         this.fromAccountId = fromAccountId;
         this.toAccountId = toAccountId;
@@ -60,6 +64,7 @@ public class Transfer {
     }
 
     public UUID getId() { return id; }
+    public UUID getInitiatedBy() { return initiatedBy; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public UUID getFromAccountId() { return fromAccountId; }
     public UUID getToAccountId() { return toAccountId; }
