@@ -6,7 +6,7 @@ COPY mvnw pom.xml ./
 COPY .mvn .mvn
 RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
 COPY src src
-RUN --mount=type=cache,target=/root/.m2 ./mvnw -B package -DskipTests
+RUN ./mvnw -B package -DskipTests
 
 # ---- runtime stage ----
 FROM eclipse-temurin:21-jre
@@ -14,5 +14,6 @@ WORKDIR /app
 RUN useradd --system --create-home appuser
 COPY --from=build /workspace/target/*.jar app.jar
 USER appuser
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75"
 EXPOSE 8080
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]
